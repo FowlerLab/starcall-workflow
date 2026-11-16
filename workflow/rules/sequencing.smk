@@ -125,7 +125,17 @@ rule find_dots:
         else:
             raise ValueError("dotdetection.backend should be original, cpu or gpu, not '{}'".format(params.backend))
 
-        if not np.any(image):
+        def has_signal(image):
+            # stitched tiles fill area outside the well with NaN (or 0), a tile entirely outside has no dots.
+            # Checked a plane at a time to keep memory down, stopping at the first plane with signal
+            for index in np.ndindex(*image.shape[:-2]):
+                plane = np.asarray(image[index])
+                if np.any(np.isfinite(plane) & (plane != 0)):
+                    return True
+            return False
+
+        if not has_signal(image):
+            debug('tile has no signal (all zero or NaN), writing empty reads')
             reads = pandas.DataFrame()
             if 'diagnostics_summary' in output.keys():
                 # empty placeholders, skipped when plotting

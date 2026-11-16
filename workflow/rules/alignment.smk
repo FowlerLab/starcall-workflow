@@ -501,11 +501,26 @@ rule solve_constraints:
     threads: lambda wildcards: 8 if wildcards.solver == '_solverpulp' else 1
     run:
         import constitch
+        import numpy as np
 
         composite = constitch.load(input.composite)
 
         all_constraints, all_modeled = constitch.load(input.constraints, composite=composite)
         solving_constraints = all_constraints.merge(all_modeled)
+
+        # a tile without any constraint is not moved by the solver and keeps its initial position,
+        # which is in a different frame than the solved tiles, so the stitched well is wrong
+        constrained = np.zeros(len(composite.boxes), dtype=bool)
+        for i, j in solving_constraints.keys():
+            constrained[i] = constrained[j] = True
+        if not constrained.all():
+            unconstrained = np.flatnonzero(~constrained)
+            layers = composite.boxes.positions[unconstrained,2].astype(int)
+            per_cycle = ', '.join('cycle{}: {}'.format(cycles_pt[layer], np.sum(layers == layer)) for layer in np.unique(layers))
+            raise ValueError(('{} of {} tiles have no constraints and would be left at their initial positions ({}), '
+                    'tile indices {}. Check that these tiles touch other tiles in initial_composite.json '
+                    '(eg stitching.phenotype_stage_positions placing tiles with gaps between them)').format(
+                    len(unconstrained), len(constrained), per_cycle, unconstrained.tolist()))
 
         import starcall.stitching_qc
         starcall.stitching_qc.plot_presolve(composite, solving_constraints, output.plot1, qc_cycle_labels)
