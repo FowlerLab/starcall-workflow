@@ -215,6 +215,18 @@ phenotyping:
     cellprofiler_executable: 'cellprofiler'
     #cellprofiler_executable: '~/miniconda3/envs/cp4/bin/cellprofiler'
 
+    # Settings for make_cell_webdataset (output/{well}_cells_webdataset_{window}/).
+    # Samples per tar shard, ~1000 is the common ImageNet shard size, and a cap on shard size in bytes
+    #webdataset_shard_maxcount: 1000
+    #webdataset_shard_maxsize: 1e9
+    # Phenotype tables referenced from each cell, eg ['cellprofiler_mypipeline'] or ['features'].
+    # The well's output/{well}_grid.{table}.cells_full.csv is built and each sample's json gets its
+    # path and the cell's row in it (json['phenotype_tables']), also in index.csv
+    #webdataset_phenotype_tables: []
+    # Also copy the phenotype table columns into each cell's json. Off by default as cellprofiler
+    # tables have many columns
+    #webdataset_embed_phenotype: False
+
 
 # Directory that contains the raw .nd2 microscope files. It should
 # contain one subdirectory for each cycle, each with one nd2 file for each well.
