@@ -82,27 +82,21 @@ def get_webdataset_tiles(wildcards):
     return [(x, y, phenotyping_dir + '{}_grid{}/tile{:02}x{:02}y'.format(wildcards.well, grid_size, x, y))
             for x in range(grid_size) for y in range(grid_size)]
 
-def webdataset_mask_types(wildcards):
+def webdataset_mask_types():
     # nuclei labels only line up with cell labels when the masks are matched
-    if config['segmentation'].get('match_masks', False) and 'cells' in wildcards.segmentation_type:
-        return [wildcards.segmentation_type, wildcards.segmentation_type.replace('cells', 'nuclei')]
-    return [wildcards.segmentation_type]
+    if config['segmentation'].get('match_masks', False):
+        return ['cells', 'nuclei']
+    return ['cells']
 
-def webdataset_phenotype_tables(wildcards):
-    """ The well's full table for each phenotype table in phenotyping.webdataset_phenotype_tables, eg
-    output/well1_grid.cellprofiler_mypipeline.cells_full.csv. These are referenced from every sample, the per-well
-    cells_phenotype.csv and cellprofiler Cells.csv tables are temp files so are not referenced directly.
-    """
-    return [output_dir + wildcards.well + '_grid.' + name + '.' + wildcards.segmentation_type + '_full.csv'
-            for name in config['phenotyping'].get('webdataset_phenotype_tables', [])]
-
-def webdataset_full_table(wildcards):
-    # the phenotype features are only copied into the json if requested, cellprofiler tables have many columns
-    tables = config['phenotyping'].get('webdataset_phenotype_tables', [])
-    if not config['phenotyping'].get('webdataset_embed_phenotype', False):
-        tables = []
-    phenotype_type = ''.join(name + '.' for name in tables)
-    return output_dir + wildcards.well + '_grid.' + phenotype_type + wildcards.segmentation_type + '_full.csv'
+def parse_size(value):
+    """ Size in bytes from a number or a string like '500MB', '1GB', '2GiB' """
+    if isinstance(value, (int, float)):
+        return int(value)
+    units = {'': 1, 'b': 1, 'kb': 1e3, 'mb': 1e6, 'gb': 1e9, 'tb': 1e12, 'kib': 2**10, 'mib': 2**20, 'gib': 2**30, 'tib': 2**40}
+    match = re.fullmatch(r'\s*([\d.eE+]+)\s*([a-zA-Z]*)\s*', str(value))
+    if match is None or match.group(2).lower() not in units:
+        raise ValueError('Could not parse size {!r}, expected a number of bytes or eg "500MB", "1GB"'.format(value))
+    return int(float(match.group(1)) * units[match.group(2).lower()])
 
 def webdataset_tile_mem_mb(wildcards, input):
     # tiles are processed one at a time, so memory scales with the largest tile, not the well
@@ -111,48 +105,42 @@ def webdataset_tile_mem_mb(wildcards, input):
 
 rule make_cell_webdataset:
     """ Writes a WebDataset of crops of every cell in a well, for streaming into training or embedding code.
-    Shards are written to the output directory as {well}-000000.tar, {well}-000001.tar, ..., with
-    phenotyping.webdataset_shard_maxcount samples per shard (default 1000, common for ImageNet).
+    The output directory holds only the tar shards, {well}_cell_crops_{pipeline}_{crop_size}-000000.tar, -000001.tar, ...
+    A new shard is started once the current one reaches phenotyping.webdataset_shard_size (default 1GB), so shards
+    can go over it by at most one sample.
 
     Each sample has the key '{well}_{cell_index}' and contains:
-        image.npy: (num_channels, window, window) phenotype image crop centered on the cell
-        mask.npy: (num_masks, window, window) uint8 masks of only this cell, channel order in json['mask_channels']
+        image.npy: (num_channels, crop_size, crop_size) phenotype image crop centered on the cell
+        mask.npy: (num_masks, crop_size, crop_size) uint8 masks of only this cell, channel order in json['mask_channels']
             (cell, nucleus if segmentation.match_masks is set, otherwise cell only)
-        json: the cell's row of the full table (cell table + reads), plus fields linking it to other tables:
-            cell_index: index of the well cell table, shared by cells_phenotype.csv and *_full.csv
-            tile_index, tile_x, tile_y: phenotyping grid tile, matches pheno_tile_index in cells_phenotype.csv
+        json: the cell's genotype columns (cell table + reads/barcode calls, no cellprofiler features), plus:
+            table: path of the well table with the cellprofiler features, {well}_grid.cellprofiler_{pipeline}.cells_full.csv
+            cell_index: the cell's value in the index column of that table (pandas .loc)
+            table_row: the cell's 0 based row in that table, not counting the header (pandas .iloc), null if missing
+            tile_index, tile_x, tile_y: phenotyping grid tile, matches pheno_tile_index in the table
             tile_row: row of the cell in the tile's cell table
             object_number: tile_row + 1, the label in the tile masks and the cellprofiler ObjectNumber for the tile
-            phenotype_tables: for each table in phenotyping.webdataset_phenotype_tables, {'path': the well's
-                {well}_grid.{table}.{segmentation_type}_full.csv, 'row': the cell's row in it (0 based, not
-                counting the header)}, the row can also be looked up by cell_index, the table's index column.
-                With phenotyping.webdataset_embed_phenotype the table's columns are also copied into the json.
-    index.csv in the output directory maps cell_index to the shard and key of every sample, and has the
-    phenotype table path and row of each cell in the columns {table}_path, {table}_row.
-
-    Crops are taken from the phenotyping grid tiles (json crop_bbox_tile is x1, y1, x2, y2 in tile pixels), crops
-    that extend past the tile edge are zero padded.
+            crop_bbox_tile: x1, y1, x2, y2 of the crop in tile pixels, crops past the tile edge are zero padded
     """
     input:
         images = lambda wildcards: [tile_dir + ('/corrected_pt.tif' if config['phenotyping']['use_corrected'] else '/raw_pt.tif')
                 for x, y, tile_dir in get_webdataset_tiles(wildcards)],
         masks = lambda wildcards: [tile_dir + '/' + mask_type + '_mask.tif'
-                for x, y, tile_dir in get_webdataset_tiles(wildcards) for mask_type in webdataset_mask_types(wildcards)],
-        tables = lambda wildcards: [tile_dir + '/' + wildcards.segmentation_type + '.csv'
-                for x, y, tile_dir in get_webdataset_tiles(wildcards)],
-        full_table = webdataset_full_table,
-        phenotype_tables = webdataset_phenotype_tables,
+                for x, y, tile_dir in get_webdataset_tiles(wildcards) for mask_type in webdataset_mask_types()],
+        tables = lambda wildcards: [tile_dir + '/cells.csv' for x, y, tile_dir in get_webdataset_tiles(wildcards)],
+        cell_table = segmentation_dir + '{well}_grid/cells.csv',
+        reads = sequencing_dir + '{well}_grid/cells_reads.csv',
+        well_table = output_dir + '{well}_grid.cellprofiler_{pipeline}.cells_full.csv',
     output:
-        outdir = directory(output_dir + '{well}_{segmentation_type}_webdataset_{window,\d+}/'),
+        outdir = directory(output_dir + '{well}_cell_crops_{pipeline}_{crop_size}/'),
     params:
-        maxcount = config['phenotyping'].get('webdataset_shard_maxcount', 1000),
-        maxsize = config['phenotyping'].get('webdataset_shard_maxsize', 1e9),
-        mask_types = webdataset_mask_types,
+        shard_size = parse_size(config['phenotyping'].get('webdataset_shard_size', '1GB')),
+        mask_types = webdataset_mask_types(),
         tiles = get_webdataset_tiles,
-        phenotype_names = config['phenotyping'].get('webdataset_phenotype_tables', []),
     wildcard_constraints:
         well = '|'.join(map(re.escape, wells)),
-        segmentation_type = '[^/_.]+',
+        pipeline = '[^/.]+',
+        crop_size = '\d+',
     resources:
         mem_mb = webdataset_tile_mem_mb,
     run:
@@ -162,28 +150,29 @@ rule make_cell_webdataset:
         import tifffile
         import webdataset
 
-        window = int(wildcards.window)
+        window = int(wildcards.crop_size)
         window_low = window // 2
         window_high = window - window_low
         num_masks = len(params.mask_types)
         channel_names = [name for channels in config['phenotyping_channels'] for name in channels]
-        mask_names = ['nucleus' if 'nuclei' in mask_type else 'cell' for mask_type in params.mask_types]
+        mask_names = ['nucleus' if mask_type == 'nuclei' else 'cell' for mask_type in params.mask_types]
         # stitched images are float32 holding raw 16 bit camera values, with nan marking areas with no image
         to_uint16 = not config['phenotyping']['use_corrected']
 
-        full_table = pandas.read_csv(input.full_table, index_col=0)
-        full_table = full_table.drop(columns=[col for col in full_table.columns if col.startswith('mask')])
+        # genotype columns, joined the same way as merge_phenotype_genotype but without the cellprofiler features
+        genotype_table = pandas.read_csv(input.cell_table, index_col=0)
+        genotype_table = genotype_table.join(pandas.read_csv(input.reads, index_col=0).drop(columns=['file_index', 'file_path'], errors='ignore'))
+        genotype_table = genotype_table.drop(columns=[col for col in genotype_table.columns if col.startswith('mask')])
 
-        # only the index column is needed to find each cell's row in the phenotype tables
-        phenotype_rows = {}
-        for name, path in zip(params.phenotype_names, input.phenotype_tables):
-            phenotype_index = pandas.read_csv(path, usecols=[0]).iloc[:,0]
-            phenotype_rows[name] = (path, {cell: row for row, cell in enumerate(phenotype_index)})
+        # only the index column of the cellprofiler well table is needed to find each cell's row
+        well_index = pandas.read_csv(input.well_table, usecols=[0]).iloc[:,0]
+        table_rows = {cell: row for row, cell in enumerate(well_index)}
 
         os.makedirs(output.outdir, exist_ok=True)
-        writer = webdataset.ShardWriter(os.path.join(output.outdir, wildcards.well + '-%06d.tar'),
-                maxcount=params.maxcount, maxsize=params.maxsize)
-        index_rows = []
+        name = os.path.basename(output.outdir.rstrip('/'))
+        # maxcount is effectively unlimited, shards are split by size only
+        writer = webdataset.ShardWriter(os.path.join(output.outdir, name + '-%06d.tar'),
+                maxcount=10**12, maxsize=params.shard_size)
 
         for tile_index, (tile_x, tile_y, tile_dir) in enumerate(params.tiles):
             table = pandas.read_csv(input.tables[tile_index], index_col=0)
@@ -214,42 +203,30 @@ rule make_cell_webdataset:
                 for i, mask in enumerate(masks):
                     cell_mask[i,ox1:ox2,oy1:oy2] = mask[x1:x2,y1:y2] == object_number
 
-                row = full_table.loc[cell_index] if cell_index in full_table.index else cell.drop([col for col in cell.index if col.startswith('mask')])
+                row = genotype_table.loc[cell_index] if cell_index in genotype_table.index else cell.drop([col for col in cell.index if col.startswith('mask')])
                 metadata = json.loads(row.to_json())
                 metadata.update(
                     well = wildcards.well,
+                    table = input.well_table,
                     cell_index = int(cell_index),
+                    table_row = table_rows.get(cell_index),
                     tile_index = tile_index,
                     tile_x = tile_x,
                     tile_y = tile_y,
                     tile_row = tile_row,
                     object_number = object_number,
                     crop_bbox_tile = [center[0] - window_low, center[1] - window_low, center[0] + window_high, center[1] + window_high],
-                    window = window,
+                    crop_size = window,
                     channels = channel_names,
                     mask_channels = mask_names,
-                    phenotype_tables = {name: {'path': path, 'row': rows.get(cell_index)}
-                            for name, (path, rows) in phenotype_rows.items()},
                 )
 
                 key = '{}_{}'.format(wildcards.well, cell_index)
                 writer.write({'__key__': key, 'image.npy': cell_image, 'mask.npy': cell_mask, 'json': metadata})
-                index_rows.append(dict(cell_index=cell_index, well=wildcards.well, tile_index=tile_index,
-                        tile_row=tile_row, object_number=object_number,
-                        shard=os.path.basename(writer.fname), key=key,
-                        **{name + suffix: value for name, table in metadata['phenotype_tables'].items()
-                            for suffix, value in [('_path', table['path']), ('_row', table['row'])]}))
 
             del image, masks
 
         writer.close()
-        index_columns = ['cell_index', 'well', 'tile_index', 'tile_row', 'object_number', 'shard', 'key']
-        index_columns += [name + suffix for name in params.phenotype_names for suffix in ['_path', '_row']]
-        index_table = pandas.DataFrame(index_rows, columns=index_columns)
-        # phenotype rows are missing for cells absent from a table, keep the column integer
-        for name in params.phenotype_names:
-            index_table[name + '_row'] = index_table[name + '_row'].astype('Int64')
-        index_table.to_csv(os.path.join(output.outdir, 'index.csv'), index=False)
 
 rule extract_embeddings:
     input:
