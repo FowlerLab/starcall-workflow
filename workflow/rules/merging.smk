@@ -45,7 +45,7 @@ rule merge_phenotype_genotype:
     output:
         table = output_dir + '{well}{possible_grid}.{phenotype_type}{segmentation_type}_full.csv'
     resources:
-        mem_mb = lambda wildcards, input: size_mb(input) * 5 + 10000
+        mem_mb = lambda wildcards, input, attempt: (2000 + 3.1 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     wildcard_constraints:
         possible_grid = '(_grid)?',
         phenotype_type = '[^/]*',

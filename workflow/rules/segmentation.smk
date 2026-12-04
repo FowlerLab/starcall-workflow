@@ -51,9 +51,10 @@ rule segment_nuclei:
         nuclearchannel = '|_nuclearchannel' + phenotyping_channel_regex,
     resources:
         # stardist peaks around 26x the input size (169 GB for a 6.4 GB raw_pt.tif), more on each retry
-        mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 32 + 10000) * attempt,
+        #mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 32 + 10000) * attempt,
+        mem_mb = lambda wildcards, input, attempt: (2000 + 34 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
         #cuda = 1,
-    threads: 4
+    threads: 3
     run:
         import numpy as np
         import tifffile
@@ -107,7 +108,8 @@ rule segment_cells:
         segmentation_dir + '{path_nogrid}{grid}{path_nogrid2}/cells{diameter}{nuclearchannel}{cytochannel}_mask_sizes{unmatched}{grid}.tsv',
     resources:
         # cellpose peaks around 8.4x the input size (54 GB for a 6.4 GB raw_pt.tif), more on each retry
-        mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 12 + 10000) * attempt,
+        #mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 12 + 10000) * attempt,
+        mem_mb = lambda wildcards, input, attempt: (2000 + 11 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
         #cuda = 1,
     params:
         diameter = parse_param('diameter', config['segmentation']['diameter']),
@@ -390,7 +392,8 @@ rule tabulate_cells:
         #unmerged = '_unmatched(|_grid\d+)' if config['segmentation'].get('match_masks', False) else '(|_grid\d+)',
     resources:
         #mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 1.5
-        mem_mb = lambda wildcards, input, attempt: ((5000 + size_mb(input) * 10) * attempt)
+        #mem_mb = lambda wildcards, input, attempt: ((5000 + size_mb(input) * 10) * attempt)
+        mem_mb = lambda wildcards, input, attempt: (1000 + 1.5 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -496,6 +499,8 @@ rule find_cell_overlaps:
     output:
         cells = segmentation_dir + '{well}_grid{grid_size}/tile{x}x{y}y/{segmentation_type}{unmatched}_dedup_cells_grid{grid_size}.tsv',
         overlaps = segmentation_dir + '{well}_grid{grid_size}/tile{x}x{y}y/{segmentation_type}{unmatched}_dedup_overlaps_grid{grid_size}.tsv',
+    resources:
+        mem_mb = lambda wildcards, input, attempt: (1000 + 7.4 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import constitch
@@ -576,7 +581,7 @@ rule drop_duplicate_cells:
     output:
         table = segmentation_dir + '{well}_grid{grid_size}/tile{x}x{y}y/{segmentation_type}{unmatched}.csv',
     resources:
-        mem_mb = 2000,
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import pandas
@@ -646,6 +651,8 @@ if config['segmentation'].get('match_masks', False):
         params:
             filter_larger = config['segmentation'].get('filter_larger_matches', False),
             filter_smaller = config['segmentation'].get('filter_smaller_matches', False),
+        resources: 
+            mem_mb  = lambda wildcards, input, attempt: (1000 + 84 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
         run:
             import numpy as np
             import pandas
@@ -750,7 +757,7 @@ if config['segmentation'].get('match_masks', False):
         wildcard_constraints:
             extra_params = '(|bases)(|expanded\d+)',
         resources:
-            mem_mb = 2000,
+            mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
         run:
             import pandas
 
@@ -789,6 +796,8 @@ rule concat_cell_tables:
         composite = segmentation_dir + '{well}_grid{grid_size}/grid_composite.json',
     output:
         table = segmentation_dir + '{well}_grid{grid_size,\d+}/{segmentation_type}.csv',
+    resources: 
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas
         import numpy as np
@@ -937,7 +946,7 @@ rule relabel_segmentation:
     output:
         image = temp('{output_dir}{path_nogrid}{grid}{path_nogrid2}/{segmentation_type}_mask{downscaled,|_downscaled}.tif'),
     resources:
-        mem_mb = lambda wildcards, input:  size_mb(input) * 5 + 10000,
+        mem_mb = lambda wildcards, input, attempt: 3000 * (1 + 0.5 * (attempt - 1)),
     run:
         import tifffile
         import pandas
@@ -993,7 +1002,8 @@ rule split_grid_table:
     output:
         table = '{output_dir}{well}_grid{grid_size,\d+}/tile{x,\d+}x{y,\d+}y/{segmentation_type}.csv'
     resources:
-        mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2
+        #mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2
+        mem_mb = lambda wildcards, input, attempt: (1000 + 43 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas
         import numpy as np
@@ -1065,7 +1075,8 @@ rule stitch_tile_segmentation:
     output:
         image = temp('{output_dir}{well}_grid{grid_size,\d+}/tile{x,\d+}x{y,\d+}y/{segmentation_type}_mask{downscaled,|_downscaled}.tif'),
     resources:
-        mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2
+        mem_mb = lambda wildcards, input, attempt: 6000 * (1 + 0.5 * (attempt - 1)),
+        #mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2
     run:
         import tifffile
         import constitch

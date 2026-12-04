@@ -171,6 +171,8 @@ rule extract_cellprofiler_channel:
         image = temp(phenotyping_dir + '{path}/cellprofiler{cycle}/channel{channel,\d+\.\d+}.tif'),
     wildcard_constraints:
         cycle = '|cycle\d+',
+    resources:
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -225,6 +227,8 @@ rule copy_cellprofiler_files:
     params:
         #cycle = parse_param('cycle', None)
         channels = config['phenotyping'].get('channels', None),
+    resources:
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -289,7 +293,7 @@ rule run_cellprofiler:
     params:
         cellprofiler_executable = config['phenotyping'].get('cellprofiler_executable', 'cellprofiler'),
     resources:
-        mem_mb = lambda wildcards, input, attempt: size_mb(input) * 15 + 55000 #+ (attempt - 1) * 200000
+        mem_mb = lambda wildcards, input, attempt: (2000 + 110 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     threads: 2
     conda:
         'cp4'
@@ -306,6 +310,8 @@ rule copy_cellprofiler_output:
         cell_file = phenotyping_dir + '{path}/cellprofiler{cycle}/{pipeline}/Cells.csv'
     output:
         data = temp(phenotyping_dir + '{path}/cellprofiler{cycle,|cycle\d+}_{pipeline,[^./]+}.csv'),
+    resources:
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas
         '''
@@ -365,7 +371,7 @@ rule merge_tables_phenotype:
     output:
         table = temp(phenotyping_dir + '{path}/{phenotype_tables}.cells_phenotype.csv'),
     resources:
-        mem_mb = lambda wildcards, input: size_mb(input) * 2 + 10000
+        mem_mb = lambda wildcards, input, attempt: (1000 + 1.5 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas
 

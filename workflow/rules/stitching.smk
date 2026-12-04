@@ -404,7 +404,7 @@ rule split_grid_composite:
         composite = '{output_dir}{well_stitching}_grid{grid_size,\d+}/grid_composite.json',
         table = '{output_dir}{well_stitching}_grid{grid_size,\d+}/grid_positions.csv',
     resources:
-        mem_mb = 5000
+        mem_mb =  lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -436,8 +436,7 @@ rule stitch_tile:
     output:
         image = temp('{output_dir}{well_stitching}_grid{grid_size,\d+}/tile{x,\d+}x{y,\d+}y/{corrected,raw|corrected}.tif'),
     resources:
-        mem_mb = lambda wildcards, input, attempt: 5000 + attempt * (size_mb(input) * 2.2 / (int(wildcards.grid_size)**2))
-        #mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2.2 / (int(wildcards.grid_size)**2)
+        mem_mb = lambda wildcards, input, attempt: (2000 + 4 * size_mb(input) / int(wildcards.grid_size)**2) * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -468,8 +467,7 @@ rule stitch_tile_pt:
     output:
         image = temp('{output_dir}{well_stitching}_grid{grid_size,\d+}/tile{x,\d+}x{y,\d+}y/{corrected,raw|corrected}_pt.tif'),
     resources:
-        mem_mb = lambda wildcards, input, attempt: 5000 + attempt * (size_mb(input) * 2.2 / (int(wildcards.grid_size)**2))
-        #mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 2.2 / (int(wildcards.grid_size)**2)
+        mem_mb = lambda wildcards, input, attempt: (3000 + 5 * size_mb(input) / int(wildcards.grid_size)**2) * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile

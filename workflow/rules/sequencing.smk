@@ -97,7 +97,9 @@ rule find_dots:
         num = '|_num\d+(.\d+)?',
         
     resources:
-        mem_mb = find_dots_mem_mb,
+        #mem_mb = find_dots_mem_mb,
+        mem_mb =- lambda wildcards, input, attempt: (2000 + 2 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
+        #changing to use less threads
         cuda = 1 if config['dotdetection'].get('backend', 'original') == 'gpu' else 0,
     threads: config['dotdetection'].get('threads', 4 if config['dotdetection'].get('backend', 'original') == 'original' else 16)
     run:
@@ -174,7 +176,7 @@ rule attach_quality_information:
     wildcard_constraints:
         params = params_regex('min', 'max', 'num'),
     resources:
-        mem_mb = lambda wildcards, input: size_mb(input) * 3 + 15000
+        mem_mb = lambda wildcards, input, attempt: (1000 + 3.6 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas as pd
         from starcall.qc import get_softmax_df, calculate_peaks, get_chastity_df, get_log_margin_df, get_purity_df, get_dominance_signed_df, get_fac_delta_of_top_pos
@@ -255,7 +257,7 @@ rule attach_cell_ids:
     wildcard_constraints:
         params = params_regex('min', 'max', 'num'),
     resources:
-        mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 10
+        mem_mb = lambda wildcards, input, attempt: (1000 + 2 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import tifffile
         import numpy as np
@@ -637,7 +639,7 @@ rule merge_grid_read_tables:
         table = sequencing_dir + '{well}_grid{grid_size,\d+}/{segmentation_type}{qc,|_qc}_reads.csv',
     resources:
         #mem_mb = lambda wildcards, input: input.size_mb * 50 + 5000
-        mem_mb = 10000
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import constitch
 

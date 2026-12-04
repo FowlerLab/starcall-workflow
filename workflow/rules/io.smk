@@ -146,7 +146,7 @@ if os.path.exists(rawinput_dir):
             input_dir + '{well_base}/cycle{cycle}/positions.csv',
             input_dir + '{well_base}/cycle{cycle}/metadata.json',
         resources:
-            mem_mb = 2000
+            mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
         run:
             import numpy as np
             import tifffile

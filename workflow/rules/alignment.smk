@@ -67,7 +67,7 @@ rule make_initial_composite:
         composite = stitching_dir + '{well_stitching}/initial_composite.json',
         plot = qc_dir + '{well_stitching}/initial_composite.png',
     resources:
-        mem_mb = 5000
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import constitch
         import numpy as np
@@ -159,9 +159,9 @@ rule detect_rotation:
         plot = qc_dir + '{well_stitching}/rotation.png',
     params:
         channel = config['stitching']['channel'],
-    threads: config['stitching'].get('threads', 16)
+    #threads: config['stitching'].get('threads', 16)
     resources:
-        mem_mb = 12000
+        mem_mb = lambda wildcards, input, attempt: (2000 + 0.03 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import concurrent.futures
         import pandas
@@ -225,7 +225,7 @@ rule extract_alignment_channel:
     wildcard_constraints:
         channel = '|_channel' + any_channel_regex,
     resources:
-        mem_mb = 8000
+        mem_mb = lambda wildcards, input, attempt: 12000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import tifffile
@@ -294,7 +294,7 @@ rule calculate_constraints:
         channel = '|_channel' + any_channel_regex,
         subpix = '|_subpix\d+',
     resources:
-        mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 1.5 + 5000) * attempt
+        mem_mb = lambda wildcards, input, attempt: (9500 + 1.2 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     threads: config['stitching'].get('threads', 16)
     run:
         import constitch
@@ -384,7 +384,7 @@ rule filter_constraints:
     wildcard_constraints:
         params = params_regex('channel', 'subpix')
     resources:
-        mem_mb = lambda wildcards, input: size_mb(input) + 5000
+        mem_mb =  lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import constitch
         import numpy as np
@@ -457,6 +457,8 @@ rule merge_constraints:
     wildcard_constraints:
         params = params_regex('channel', 'subpix'),
         onlyfirst = '|_onlyfirst',
+    resources:
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import constitch
 
@@ -497,7 +499,7 @@ rule solve_constraints:
         params = params_regex('channel', 'subpix', 'onlyfirst'),
         solver = '|_solver(mse|mae|spantree|lp|ilp|pulp|rounded)',
     resources:
-        mem_mb = lambda wildcards, input: 10000 + size_mb(input) * 500
+        mem_mb = lambda wildcards, input, attempt: 2000 * (1 + 0.5 * (attempt - 1)),
     threads: lambda wildcards: 8 if wildcards.solver == '_solverpulp' else 1
     run:
         import constitch
@@ -565,7 +567,7 @@ rule calculate_frame_constraints:
         cycle = '|'.join(phenotype_cycles) if phenotype_cycles else 'PT',
     threads: config['stitching'].get('threads', 16)
     resources:
-        mem_mb = lambda wildcards, input, attempt: (size_mb(input) * 1.5 + 8000) * attempt
+        mem_mb = lambda wildcards, input, attempt: (2000 + 1.9 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import concurrent.futures
         import numpy as np
@@ -659,7 +661,7 @@ rule phenotype_frame:
         text = qc_dir + '{well_stitching}/phenotype_frame.txt',
         plot = qc_dir + '{well_stitching}/phenotype_frame.png',
     resources:
-        mem_mb = 8000
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import numpy as np
         import pandas
@@ -721,6 +723,8 @@ rule split_composite:
         composite = stitching_dir + '{well_stitching}/cycle{cycle}/composite{params}.json',
     wildcard_constraints:
         params = params_regex('channel', 'subpix', 'onlyfirst', 'solver', *ashlar_params),
+    resources:
+        mem_mb = lambda wildcards, input, attempt: 1000 * (1 + 0.5 * (attempt - 1)),
     run:
         import constitch
 

@@ -25,7 +25,7 @@ rule collect_unique_sequences_zscored:
         params = params_regex('min', 'max', 'num',),
         grid_size = '\d+',
     resources:
-        mem_mb = lambda wildcards, input: 5000 + size_mb(input) * 2
+        mem_mb = lambda wildcards, input, attempt: (1000 + 0.46 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas as pd
         import starcall.reads
@@ -85,7 +85,8 @@ rule align_unique_well_sequences_to_barcodes_zscored:
         num_cycles = config['cycles'],
     threads: config['sequencing'].get('number_cores_for_alignment', 8),
     resources:
-        mem_mb = lambda wildcards, input, threads: 5000 + (count_lines(input.library[0]) * ALIGN_BATCH_SIZE * 12 * threads) // 1_000_000
+        #mem_mb = lambda wildcards, input, threads: 5000 + (count_lines(input.library[0]) * ALIGN_BATCH_SIZE * 12 * threads) // 1_000_000
+        mem_mb = lambda wildcards, input, attempt: 40000 * (1 + 0.5 * (attempt - 1)), #old rule was overallocating - this one works with 16 threads
     run:
         import os
 
@@ -163,7 +164,7 @@ rule apply_barcode_matches_quality_table_to_tile_zscored:
         params = params_regex('min', 'max', 'num', ),
         tile = 'tile\d+x\d+y',
     resources:
-        mem_mb = lambda wildcards, input: 5000 + size_mb(input) * 3
+        mem_mb = lambda wildcards, input, attempt: (1500 + 1.6 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas as pd
         import starcall.reads
@@ -223,7 +224,7 @@ rule combine_reads_in_cells_with_scores_zscored_quality_version:
         maxreads = '|_maxreads\d+',
         params = params_regex('min', 'max', 'num', ),
     resources:
-        mem_mb = lambda wildcards, input: 5000 +  size_mb(input) * 50
+        mem_mb = lambda wildcards, input, attempt: (1500 + 1.9 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas
         import numpy as np
@@ -370,7 +371,7 @@ rule select_winner_attach_aux_data:
     wildcard_constraints:
         params = params_regex('min', 'max', 'num', ),
     resources:
-        mem_mb = lambda wildcards, input: 5000 + size_mb(input) * 2
+        mem_mb = lambda wildcards, input, attempt: 2000 * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas as pd
 
