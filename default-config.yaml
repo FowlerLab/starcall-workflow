@@ -215,6 +215,10 @@ phenotyping:
     cellprofiler_executable: 'cellprofiler'
     #cellprofiler_executable: '~/miniconda3/envs/cp4/bin/cellprofiler'
 
+    # Target size of each tar shard of the cell crop webdatasets, output/{well}_cell_crops_{pipeline}_{crop_size}/,
+    # in bytes or a string like '500MB', '1GB'
+    #webdataset_shard_size: '1GB'
+
 
 # Directory that contains the raw .nd2 microscope files. It should
 # contain one subdirectory for each cycle, each with one nd2 file for each well.

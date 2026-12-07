@@ -1,6 +1,7 @@
 import os
 import sys
 import glob
+import re
 
 ##################################################
 ## Phenotyping
@@ -70,6 +71,162 @@ rule make_cell_images:
 
             tifffile.imwrite(output.cell_images, cell_images)
             tifffile.imwrite(output.mask_images, mask_images)
+
+def get_webdataset_tiles(wildcards):
+    """ (tile_x, tile_y, tile_dir) for each phenotyping grid tile of the well, in grid index order (x * grid_size + y)
+    """
+    grid_size = config.get('phenotyping_grid_size', 1)
+    if grid_size == 1:
+        # without a phenotyping grid the well level image, relabeled masks and cell table are in segmentation_dir
+        return [(0, 0, segmentation_dir + wildcards.well)]
+    return [(x, y, phenotyping_dir + '{}_grid{}/tile{:02}x{:02}y'.format(wildcards.well, grid_size, x, y))
+            for x in range(grid_size) for y in range(grid_size)]
+
+def webdataset_mask_types():
+    # nuclei labels only line up with cell labels when the masks are matched
+    if config['segmentation'].get('match_masks', False):
+        return ['cells', 'nuclei']
+    return ['cells']
+
+def parse_size(value):
+    """ Size in bytes from a number or a string like '500MB', '1GB', '2GiB' """
+    if isinstance(value, (int, float)):
+        return int(value)
+    units = {'': 1, 'b': 1, 'kb': 1e3, 'mb': 1e6, 'gb': 1e9, 'tb': 1e12, 'kib': 2**10, 'mib': 2**20, 'gib': 2**30, 'tib': 2**40}
+    match = re.fullmatch(r'\s*([\d.eE+]+)\s*([a-zA-Z]*)\s*', str(value))
+    if match is None or match.group(2).lower() not in units:
+        raise ValueError('Could not parse size {!r}, expected a number of bytes or eg "500MB", "1GB"'.format(value))
+    return int(float(match.group(1)) * units[match.group(2).lower()])
+
+def webdataset_tile_mem_mb(wildcards, input):
+    # tiles are processed one at a time, so memory scales with the largest tile, not the well
+    sizes = [os.path.getsize(path) / 1e6 for path in input.images if os.path.exists(path)]
+    return (max(sizes) if sizes else 1000) * 3 + 5000
+
+rule make_cell_webdataset:
+    """ Writes a WebDataset of crops of every cell in a well, for streaming into training or embedding code.
+    The output directory holds only the tar shards, {well}_cell_crops_{pipeline}_{crop_size}-000000.tar, -000001.tar, ...
+    A new shard is started once the current one reaches phenotyping.webdataset_shard_size (default 1GB), so shards
+    can go over it by at most one sample.
+
+    Each sample has the key '{well}_{cell_index}' and contains:
+        image.npy: (num_channels, crop_size, crop_size) phenotype image crop centered on the cell
+        mask.npy: (num_masks, crop_size, crop_size) uint8 masks of only this cell, channel order in json['mask_channels']
+            (cell, nucleus if segmentation.match_masks is set, otherwise cell only)
+        json: the cell's genotype columns (cell table + reads/barcode calls, no cellprofiler features), plus:
+            table: path of the well table with the cellprofiler features, {well}_grid.cellprofiler_{pipeline}.cells_full.csv
+            cell_index: the cell's value in the index column of that table (pandas .loc)
+            table_row: the cell's 0 based row in that table, not counting the header (pandas .iloc), null if missing
+            tile_index, tile_x, tile_y: phenotyping grid tile, matches pheno_tile_index in the table
+            tile_row: row of the cell in the tile's cell table
+            object_number: tile_row + 1, the label in the tile masks and the cellprofiler ObjectNumber for the tile
+            crop_bbox_tile: x1, y1, x2, y2 of the crop in tile pixels, crops past the tile edge are zero padded
+    """
+    input:
+        images = lambda wildcards: [tile_dir + ('/corrected_pt.tif' if config['phenotyping']['use_corrected'] else '/raw_pt.tif')
+                for x, y, tile_dir in get_webdataset_tiles(wildcards)],
+        masks = lambda wildcards: [tile_dir + '/' + mask_type + '_mask.tif'
+                for x, y, tile_dir in get_webdataset_tiles(wildcards) for mask_type in webdataset_mask_types()],
+        tables = lambda wildcards: [tile_dir + '/cells.csv' for x, y, tile_dir in get_webdataset_tiles(wildcards)],
+        cell_table = segmentation_dir + '{well}_grid/cells.csv',
+        reads = sequencing_dir + '{well}_grid/cells_reads.csv',
+        well_table = output_dir + '{well}_grid.cellprofiler_{pipeline}.cells_full.csv',
+    output:
+        outdir = directory(output_dir + '{well}_cell_crops_{pipeline}_{crop_size}/'),
+    params:
+        shard_size = parse_size(config['phenotyping'].get('webdataset_shard_size', '1GB')),
+        mask_types = webdataset_mask_types(),
+        tiles = get_webdataset_tiles,
+    wildcard_constraints:
+        well = '|'.join(map(re.escape, wells)),
+        pipeline = '[^/.]+',
+        crop_size = '\d+',
+    resources:
+        mem_mb = webdataset_tile_mem_mb,
+    run:
+        import json
+        import numpy as np
+        import pandas
+        import tifffile
+        import webdataset
+
+        window = int(wildcards.crop_size)
+        window_low = window // 2
+        window_high = window - window_low
+        num_masks = len(params.mask_types)
+        channel_names = [name for channels in config['phenotyping_channels'] for name in channels]
+        mask_names = ['nucleus' if mask_type == 'nuclei' else 'cell' for mask_type in params.mask_types]
+        # stitched images are float32 holding raw 16 bit camera values, with nan marking areas with no image
+        to_uint16 = not config['phenotyping']['use_corrected']
+
+        # genotype columns, joined the same way as merge_phenotype_genotype but without the cellprofiler features
+        genotype_table = pandas.read_csv(input.cell_table, index_col=0)
+        genotype_table = genotype_table.join(pandas.read_csv(input.reads, index_col=0).drop(columns=['file_index', 'file_path'], errors='ignore'))
+        genotype_table = genotype_table.drop(columns=[col for col in genotype_table.columns if col.startswith('mask')])
+
+        # only the index column of the cellprofiler well table is needed to find each cell's row
+        well_index = pandas.read_csv(input.well_table, usecols=[0]).iloc[:,0]
+        table_rows = {cell: row for row, cell in enumerate(well_index)}
+
+        os.makedirs(output.outdir, exist_ok=True)
+        name = os.path.basename(output.outdir.rstrip('/'))
+        # maxcount is effectively unlimited, shards are split by size only
+        writer = webdataset.ShardWriter(os.path.join(output.outdir, name + '-%06d.tar'),
+                maxcount=10**12, maxsize=params.shard_size)
+
+        for tile_index, (tile_x, tile_y, tile_dir) in enumerate(params.tiles):
+            table = pandas.read_csv(input.tables[tile_index], index_col=0)
+            if len(table.index) == 0:
+                continue
+
+            image = tifffile.memmap(input.images[tile_index], mode='r')
+            image = image.reshape(-1, *image.shape[-2:])
+            masks = [tifffile.imread(path) for path in input.masks[tile_index*num_masks:(tile_index+1)*num_masks]]
+            debug ('tile', tile_index, image.shape, len(table.index), 'cells')
+
+            for tile_row, cell_index in enumerate(table.index):
+                cell = table.loc[cell_index]
+                center = (int(cell['bbox_x1']) + int(cell['bbox_x2'])) // 2, (int(cell['bbox_y1']) + int(cell['bbox_y2'])) // 2
+                x1, x2 = max(0, center[0] - window_low), min(image.shape[1], center[0] + window_high)
+                y1, y2 = max(0, center[1] - window_low), min(image.shape[2], center[1] + window_high)
+                ox1, ox2 = window_low - (center[0] - x1), window_low + (x2 - center[0])
+                oy1, oy2 = window_low - (center[1] - y1), window_low + (y2 - center[1])
+
+                section = np.nan_to_num(np.asarray(image[:,x1:x2,y1:y2]), nan=0)
+                if to_uint16:
+                    section = np.clip(np.rint(section), 0, 65535).astype(np.uint16)
+                cell_image = np.zeros((image.shape[0], window, window), section.dtype)
+                cell_image[:,ox1:ox2,oy1:oy2] = section
+
+                object_number = tile_row + 1
+                cell_mask = np.zeros((num_masks, window, window), np.uint8)
+                for i, mask in enumerate(masks):
+                    cell_mask[i,ox1:ox2,oy1:oy2] = mask[x1:x2,y1:y2] == object_number
+
+                row = genotype_table.loc[cell_index] if cell_index in genotype_table.index else cell.drop([col for col in cell.index if col.startswith('mask')])
+                metadata = json.loads(row.to_json())
+                metadata.update(
+                    well = wildcards.well,
+                    table = input.well_table,
+                    cell_index = int(cell_index),
+                    table_row = table_rows.get(cell_index),
+                    tile_index = tile_index,
+                    tile_x = tile_x,
+                    tile_y = tile_y,
+                    tile_row = tile_row,
+                    object_number = object_number,
+                    crop_bbox_tile = [center[0] - window_low, center[1] - window_low, center[0] + window_high, center[1] + window_high],
+                    crop_size = window,
+                    channels = channel_names,
+                    mask_channels = mask_names,
+                )
+
+                key = '{}_{}'.format(wildcards.well, cell_index)
+                writer.write({'__key__': key, 'image.npy': cell_image, 'mask.npy': cell_mask, 'json': metadata})
+
+            del image, masks
+
+        writer.close()
 
 rule extract_embeddings:
     input:
