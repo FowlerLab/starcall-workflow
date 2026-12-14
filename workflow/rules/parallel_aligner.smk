@@ -68,6 +68,7 @@ rule collect_unique_sequences_zscored_no_grid:
 
 
 
+
 rule align_unique_well_sequences_to_barcodes_zscored:
     """ For every unique sequence, finds the barcode(s) achieving that sequence's own true
     minimum Hamming distance to the library (not a fixed cutoff or top-K). Matching is 
@@ -83,6 +84,7 @@ rule align_unique_well_sequences_to_barcodes_zscored:
     params:
         batch_size = ALIGN_BATCH_SIZE,
         num_cycles = config['cycles'],
+        #num_barcodes = config['sequencing'].get('num_barcodes', 1), #by default assume one barcode
     threads: config['sequencing'].get('number_cores_for_alignment', 8),
     resources:
         #mem_mb = lambda wildcards, input, threads: 5000 + (count_lines(input.library[0]) * ALIGN_BATCH_SIZE * 12 * threads) // 1_000_000
@@ -103,28 +105,44 @@ rule align_unique_well_sequences_to_barcodes_zscored:
         import os
         import warnings
 
-        #adapted from old sequencing merge_final_tables barcode section
+        #determine the barcodes present 
         aux_table = pd.read_csv(input.library[0])
         aux_table.set_index(aux_table.columns[0], inplace = True)
         num_cycles = len(params.num_cycles)
-        barcodes = []
-        barcodes_full = []
-        for barc in aux_table.index:
-            new_barcodes = barc.split('-')
-            for new_barc in new_barcodes:
-                if len(new_barc) != num_cycles:
-                    warnings.warn('Barcode not the right length {} {}'.format(len(new_barc), num_cycles))
-            barcodes.append([subbarc[:num_cycles] for subbarc in new_barcodes])
-            barcodes_full.append(new_barcodes)
-        barcode_seqs = np.array(barcodes)
+        #barcodes = []
+        #barcodes_full = []
+        #for barc in aux_table.index:
+            #for barcodes, 
+        #    new_barcodes = barc.split('-')
+        #    for new_barc in new_barcodes:
+        #        if len(new_barc) != num_cycles:
+        #            warnings.warn('Barcode not the right length {} {}'.format(len(new_barc), num_cycles))
+        #    barcodes.append([subbarc[:num_cycles] for subbarc in new_barcodes])
+        #    barcodes_full.append(new_barcodes)
+        #barcode_seqs = np.array(barcodes)
 
+        #multi-barcode library: each index entry may be several '-'-joined sub-barcodes (eg 'A-B').
+        #reads are aligned against the unique sub-barcodes only; which combo a cell carries is
+        #decided later in select_winner_attach_aux_data from the sub-barcodes matched by its reads.
+        #sorted so the library order (and so tie order in barcode_matches) is the same every run
+        subbarcodes = sorted({sub for barc in aux_table.index for sub in barc.split('-')})
+        for sub in subbarcodes:
+            if len(sub) != num_cycles:
+                warnings.warn('Barcode not the right length {} {}'.format(len(sub), num_cycles))
+        truncated = [sub[:num_cycles] for sub in subbarcodes]
+        if len(set(truncated)) != len(truncated):
+            warnings.warn('{} sub-barcodes become identical after truncating to {} cycles; reads matching them will always tie'.format(
+                len(truncated) - len(set(truncated)), num_cycles))
+
+        #shape (n_subbarcodes, 1): one sub-barcode per library row, so match_barcode_batch labels
+        #each match with the bare sub-barcode ('-'.join over a 1-element row)
         #sequences_to_vector needs a fixed-width unicode dtype -- this truncated version is
         #used only for the actual distance matching (reads are num_cycles bases long)
-        barcode_seqs = np.asarray(barcode_seqs, dtype=f'<U{num_cycles}')
+        barcode_seqs = np.asarray([[sub] for sub in truncated], dtype=f'<U{num_cycles}')
         #untruncated labels (may be longer than num_cycles) used only to build the
         #human-readable barcode_matches output column, so long barcodes aren't clipped
-        max_barcode_len = max(len(subbarc) for barc in barcodes_full for subbarc in barc)
-        barcode_seqs_full = np.asarray(barcodes_full, dtype=f'<U{max_barcode_len}')
+        max_barcode_len = max(map(len, subbarcodes))
+        barcode_seqs_full = np.asarray([[sub] for sub in subbarcodes], dtype=f'<U{max_barcode_len}')
         read_seqs = pd.read_csv(input.sequences)['sequence'].to_list()
         batch_size = params.batch_size
 
@@ -360,8 +378,6 @@ rule calculate_per_tile_stats_zscored:
 
 
 
-
-
 rule select_winner_attach_aux_data:
     input: 
         table = sequencing_dir + '{path}/{segmentation_type}_reads_no_winner{params}.csv',
@@ -370,10 +386,14 @@ rule select_winner_attach_aux_data:
         table = sequencing_dir + '{path}/{segmentation_type}_reads{params}.csv',
     wildcard_constraints:
         params = params_regex('min', 'max', 'num', ),
+    params:
+        num_cycles = config['cycles'],
     resources:
         mem_mb = lambda wildcards, input, attempt: 2000 * (1 + 0.5 * (attempt - 1)),
     run:
         import pandas as pd
+        import numpy as np
+        import itertools
 
         def max_qual(phred_val):
             #qualities are ':'-joined when count_i > 1 (one score per merged read); take the best
@@ -466,12 +486,103 @@ rule select_winner_attach_aux_data:
             })
 
 
+        def best_reads_per_subbarcode(row, exclude_lowest_chastity = True):
+            #for every sub-barcode any read in the cell aligned to (at that read's own minimum hamming
+            #distance), list the supporting reads best first: (distance, -count, read index, read)
+            per_sub = {}
+            i = 0
+            while f'read_{i}' in row.axes[0]:
+                read = row[f'read_{i}']
+                if isinstance(read, str) and isinstance(row[f'barcode_matches_{i}'], str):
+                    qual = max_qual(row[f'chastities_{i}'])
+                    if (exclude_lowest_chastity and qual > 0.5) or (not exclude_lowest_chastity):
+                        entry = (int(row[f'barcode_hamming_dist_{i}']), -int(row[f'count_{i}']), i, read)
+                        for sub in row[f'barcode_matches_{i}'].split(';'):
+                            per_sub.setdefault(sub, []).append(entry)
+                i += 1
+            for entries in per_sub.values():
+                entries.sort()
+            return per_sub
+
+        def score_combo(parts, per_sub):
+            #assign a different read to each part of the combo, minimizing (total distance, -total count).
+            #a part no read aligned to counts as num_cycles mismatches with no reads (read index -1), so a
+            #combo seen in all of its parts always beats one seen in only some of them.
+            #only the top len(parts) reads per part are needed to find the best assignment of distinct reads
+            missing = (num_cycles, 0, -1, '')
+            options = [per_sub.get(part, [])[:len(parts)] or [missing] for part in parts]
+            best = None
+            for assignment in itertools.product(*options):
+                used = [entry[2] for entry in assignment if entry[2] != -1]
+                if len(used) != len(set(used)):
+                    continue #one read can't stand in for two parts
+                key = (sum(entry[0] for entry in assignment), sum(entry[1] for entry in assignment))
+                if best is None or key < best[0]:
+                    best = (key, assignment)
+            if best is None: #every option for some part is a read already used by another part
+                assignment = tuple(missing for part in parts)
+                best = ((num_cycles * len(parts), 0), assignment)
+            return best
+
+        def combo_winner(row):
+            #score every combo that shares a sub-barcode with any of the cell's reads; the winner is the
+            #lowest (total hamming distance, -total count). equal first and second scores mean no winner.
+            #with a single-barcode library every combo has one part and this reduces to the old
+            #lowest_match_winner: best (distance, -count) read per barcode, ties give no winner
+            per_sub = best_reads_per_subbarcode(row)
+            candidates = {combo for sub in per_sub for combo in sub_to_combos.get(sub, ())}
+            scored = sorted(((score_combo(combo_parts[combo], per_sub), combo) for combo in candidates),
+                            key=lambda scored_combo: (scored_combo[0][0], scored_combo[1]))
+
+            result = {
+                'edit_distance': np.nan,
+                'matched_barcode_0': None,
+                'edit_distance_2': np.nan,
+                'matched_barcode_second': None,
+                'n_parts_seen': 0,
+            }
+            for j in range(max_parts):
+                result[f'matched_read_index_{j}'] = -1
+                result[f'matched_read_{j}'] = ''
+                result[f'matched_subbarcode_{j}'] = ''
+
+            if len(scored) == 0:
+                return pd.Series(result)
+
+            (top_key, top_assignment), top_combo = scored[0]
+            result['edit_distance'] = top_key[0]
+            if len(scored) > 1:
+                (second_key, _), second_combo = scored[1]
+                result['edit_distance_2'] = second_key[0]
+                result['matched_barcode_second'] = second_combo
+                if second_key == top_key:
+                    return pd.Series(result) #tie, no winner
+
+            result['matched_barcode_0'] = top_combo
+            result['n_parts_seen'] = sum(entry[2] != -1 for entry in top_assignment)
+            for j, (part, entry) in enumerate(zip(combo_parts[top_combo], top_assignment)):
+                result[f'matched_read_index_{j}'] = entry[2]
+                result[f'matched_read_{j}'] = entry[3]
+                result[f'matched_subbarcode_{j}'] = part
+            return pd.Series(result)
+
+
+        #lookup from each sub-barcode to every combo containing it, from the first column of the barcode table
+        library = pd.read_csv(input.aux_data[0], usecols=[0]).iloc[:,0]
+        combo_parts = {combo: combo.split('-') for combo in library}
+        sub_to_combos = {}
+        for combo, parts in combo_parts.items():
+            for part in set(parts):
+                sub_to_combos.setdefault(part, []).append(combo)
+        max_parts = max(map(len, combo_parts.values()))
+        num_cycles = len(params.num_cycles)
+
         debug ('begin ')
         cell_table = pd.read_csv(input.table, index_col=0)
         debug (cell_table)
         cell_cols = cell_table.columns.copy()
-        #assign barcodes, etc. 
-        winner_selection = cell_table.apply(lambda row: winner_toptie_stats(row), axis = 1)
+        #assign barcodes, etc.
+        winner_selection = cell_table.apply(lambda row: combo_winner(row), axis = 1)
         cell_table = pd.concat([cell_table, winner_selection], axis = 1)
         #input.aux_data is a list of files (get_aux_data returns a list), so load each one
         #and merge on its columns[0], right on matched_barcode_0

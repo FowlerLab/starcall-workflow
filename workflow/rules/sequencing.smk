@@ -98,7 +98,7 @@ rule find_dots:
         
     resources:
         #mem_mb = find_dots_mem_mb,
-        mem_mb =- lambda wildcards, input, attempt: (2000 + 2 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
+        mem_mb = lambda wildcards, input, attempt: (2000 + 2 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
         #changing to use less threads
         cuda = 1 if config['dotdetection'].get('backend', 'original') == 'gpu' else 0,
     threads: config['dotdetection'].get('threads', 4 if config['dotdetection'].get('backend', 'original') == 'original' else 16)
