@@ -93,12 +93,18 @@ rule segment_cells:
     """ Segments phenotype images to find cell boundaries, used to group reads and calculate cell phenotype features.
     Takes two channels as input, a nuclear channel and a cytoplasm channel.
 
+    With segmentation.cells_method: 'expand_nuclei' no cell model is run: the nuclei mask of the same tile
+    is expanded into the surrounding background by up to segmentation.nuclei_expansion_distance pixels
+    (skimage.segmentation.expand_labels), and the expanded labels are used as the cell masks.
+
     Params:
         nuclearchannel, cytochannel: The phenotyping channels to perform segmentation on, should be
             an integer index or one of the phenotyping channels specified in config.yaml
     """
     input:
-        (segmentation_dir + '{path_nogrid}{grid}{path_nogrid2}/corrected_pt.tif'
+        (segmentation_dir + '{path_nogrid}{grid}{path_nogrid2}/nuclei{nuclearchannel}_mask{unmatched}{grid}.tif'
+                if config['segmentation']['cells_method'] == 'expand_nuclei' else
+                segmentation_dir + '{path_nogrid}{grid}{path_nogrid2}/corrected_pt.tif'
                 if config['segmentation']['use_corrected'] else
                 segmentation_dir + '{path_nogrid}{grid}{path_nogrid2}/raw_pt.tif'),
     output:
@@ -112,6 +118,7 @@ rule segment_cells:
         mem_mb = lambda wildcards, input, attempt: (2000 + 11 * size_mb(input)) * (1 + 0.5 * (attempt - 1)),
         #cuda = 1,
     params:
+        expansion_distance = config['segmentation'].get('nuclei_expansion_distance', 25),
         diameter = parse_param('diameter', config['segmentation']['diameter']),
         nuclearchannel = parse_param('nuclearchannel', config['segmentation']['channels'][0]),
         cytochannel = parse_param('cytochannel', config['segmentation']['channels'][1]),
@@ -131,6 +138,22 @@ rule segment_cells:
         import pandas
         import logging
         import skimage.segmentation
+
+        if params.method == 'expand_nuclei':
+            nuclei = tifffile.imread(input[0])
+            if nuclei.max() == 0:
+                tifffile.imwrite(output[0], np.zeros(nuclei.shape, dtype = np.uint16))
+                pandas.DataFrame(columns=starcall.segmentation.FILTER_TABLE_COLUMNS).to_csv(output[1], sep='\t', index=False)
+            else:
+                # labels keep the ids of their nuclei, so matching to the nuclei mask is one to one
+                cells = skimage.segmentation.expand_labels(nuclei, distance = params.expansion_distance)
+                del nuclei
+                debug ('Expanded', cells.max(), 'nuclei by', params.expansion_distance, 'px (prefilter)')
+                cells, sizes = starcall.segmentation.filter_segmentation(cells, min_area = params.min_area, min_bbox = params.min_bbox, return_table = True)
+                debug ('Found', cells.max(), 'cells (postfilter)')
+                tifffile.imwrite(output[0], cells)
+                sizes.to_csv(output[1], sep='\t', index=False)
+            return
 
         limit_threads(threads, params.method)
 

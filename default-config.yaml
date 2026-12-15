@@ -144,8 +144,11 @@ segmentation:
     nuclei_segmentation_filter_min_area: 100
     nuclei_segmentation_filter_min_bbox: 10
 
-    # Method to segment cells. Can be 'cellpose' or 'stardist'
+    # Method to segment cells. Can be 'cellpose', 'stardist' or 'expand_nuclei'
+    # 'expand_nuclei' runs no cell model: the nuclei masks are expanded into the surrounding
+    # background by up to nuclei_expansion_distance pixels and used as the cell masks
     cells_method: 'cellpose'
+    nuclei_expansion_distance: 25
     # Determine if both nuclei and cytoplasm should be used for cellpoes segmentation
     # If true, use both, else uses only cytoplasm
     use_cytoplasm_and_nuclei: True
